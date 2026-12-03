@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="https://raw.githubusercontent.com/Olympus-Foundation/.github/brain/2.7.x.x/profile/hero.png" alt="Olympus-Foundation" width="100%" />
+
 # Olympus-Foundation
 
 *The sovereign technology substrate of a mountain that is not a mountain.*
