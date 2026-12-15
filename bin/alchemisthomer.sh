@@ -14,7 +14,23 @@
 set -euo pipefail
 
 # ── Repo roots (via the root symlink: olympus-foundation/<name>.sh → .github/bin/<name>.sh)
-OLYMPUS_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+# $0 may be a symlink (the convenience link at the fleet root); follow every
+# link to the real file so the fleet root is derived from `.github/bin/`,
+# not from wherever the symlink was placed. Honour an OLYMPUS_DIR override
+# from the environment first (test harnesses, alternate layouts).
+_resolve_path() {
+  local p="$1"
+  while [ -L "$p" ]; do
+    local t
+    t="$(readlink "$p")"
+    case "$t" in
+      /*) p="$t" ;;
+      *)  p="$(dirname "$p")/$t" ;;
+    esac
+  done
+  printf '%s\n' "$p"
+}
+OLYMPUS_DIR="${OLYMPUS_DIR:-$(cd "$(dirname "$(_resolve_path "$0")")/../.." && pwd)}"
 INSTRUCTIONS="$OLYMPUS_DIR/eos-29-agent-instructions"
 KEY="$INSTRUCTIONS/thoth-instructions.pub.pem"
 
