@@ -145,14 +145,27 @@ preflight() {
   return 0
 }
 
-# ── Open a new Terminal tab in the agent's cwd and auto-start Claude Code
-# with the standing instruction queued as its first user message. The tab
-# stays active after Claude exits so the Steward can rerun.
+# ── Which terminal to open tabs in.
+# Picks iTerm when the Steward invokes the launcher from iTerm (TERM_PROGRAM
+# reports `iTerm.app`); otherwise Terminal.app. Override with
+# LAUNCHER_TERM_APP=iTerm.app or LAUNCHER_TERM_APP=Apple_Terminal.
+pick_term_app() {
+  local raw="${LAUNCHER_TERM_APP:-${TERM_PROGRAM:-Apple_Terminal}}"
+  case "$raw" in
+    iTerm.app|iTerm|iterm|iterm2) echo iTerm ;;
+    Apple_Terminal|Terminal|terminal|*) echo Terminal ;;
+  esac
+}
+
+# ── Open a new tab in the agent's cwd and auto-start Claude Code with the
+# standing instruction queued as its first user message. The tab stays
+# active after Claude exits so the Steward can rerun.
 #
 # AppleScript's `do script` wants ONE string with its own quoting, and the
 # nested shell command carries plenty of its own double quotes. We write a
-# small bootstrap shell file per tab and hand its path to `do script`
-# instead — one token, no nested escaping drama.
+# small bootstrap shell file per tab and hand its path to the terminal's
+# own open-a-new-tab-and-run-this-command verb — one token, no nested
+# escaping drama, no AppleScript syntax error.
 open_tab_for() {
   local name="$1"
   local cwd
@@ -171,12 +184,28 @@ exec claude --dangerously-skip-permissions "\$(cat "$si_file")"
 SHELL
   chmod +x "$boot_file"
 
-  osascript <<APPLESCRIPT >/dev/null
+  local term
+  term="$(pick_term_app)"
+  if [ "$term" = "iTerm" ]; then
+    osascript <<APPLESCRIPT >/dev/null
+tell application "iTerm"
+  activate
+  if (count of windows) = 0 then
+    create window with default profile
+  else
+    tell current window to create tab with default profile
+  end if
+  tell current session of current window to write text "$boot_file"
+end tell
+APPLESCRIPT
+  else
+    osascript <<APPLESCRIPT >/dev/null
 tell application "Terminal"
   activate
   do script "$boot_file"
 end tell
 APPLESCRIPT
+  fi
 
   if [ "$name" = "omens" ]; then
     echo "  omens: this tab opens the omens repo. The Godot editor is the Steward's to open."
@@ -209,8 +238,14 @@ Named set:
                  (prometheus opts in via --prometheus)
 
 Flags:
-  --dry-run      print what would be opened, the agents' cwds, and the
-                 fingerprint the agents will be told to confirm; open nothing.
+  --dry-run      print what would be opened, the agents' cwds, the terminal
+                 app, and the fingerprint the agents will be told to confirm;
+                 open nothing.
+
+Terminal:
+  Picks iTerm when invoked from iTerm (TERM_PROGRAM=iTerm.app); otherwise
+  Terminal.app. Override with LAUNCHER_TERM_APP=iTerm.app or
+  LAUNCHER_TERM_APP=Apple_Terminal.
 
 Fingerprint discipline:
   The launcher computes the current orchestrator-key fingerprint from
@@ -270,7 +305,7 @@ done
 # ── Dry run
 if [ "$DRY_RUN" = 1 ]; then
   echo ""
-  echo "DRY RUN — would open the following Terminal tabs (each auto-starts Claude Code with the section 9 standing instruction):"
+  echo "DRY RUN — would open tabs in $(pick_term_app) (each auto-starts Claude Code with the section 9 standing instruction):"
   for a in "${GO_AGENTS[@]}"; do
     cwd="$(agent_cwd "$a")"
     echo "  * $a  →  cwd=$cwd"
@@ -292,6 +327,8 @@ if [ "$DRY_RUN" = 1 ]; then
   echo ""
   echo "Standing instruction shape: PROTOCOL.md section 9 template + a three-step"
   echo "confirm-the-fingerprint preamble (recompute → print both → ask Steward yes/no)."
+  echo ""
+  echo "Terminal: $(pick_term_app) (from \${LAUNCHER_TERM_APP:-\$TERM_PROGRAM})"
   echo ""
   exit 0
 fi
