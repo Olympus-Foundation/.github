@@ -148,26 +148,33 @@ preflight() {
 # ── Open a new Terminal tab in the agent's cwd and auto-start Claude Code
 # with the standing instruction queued as its first user message. The tab
 # stays active after Claude exits so the Steward can rerun.
+#
+# AppleScript's `do script` wants ONE string with its own quoting, and the
+# nested shell command carries plenty of its own double quotes. We write a
+# small bootstrap shell file per tab and hand its path to `do script`
+# instead — one token, no nested escaping drama.
 open_tab_for() {
   local name="$1"
   local cwd
   cwd="$(agent_cwd "$name")"
   local fp
   fp="$(current_fingerprint)"
-  local si_file
+  local si_file boot_file
   si_file="$(mktemp -t "launcher-si-${name}-XXXXXX")"
+  boot_file="$(mktemp -t "launcher-boot-${name}-XXXXXX").sh"
   standing_instruction "$name" "$fp" > "$si_file"
-
-  # The command executed in the new Terminal tab:
-  # cd to the agent repo; print a one-line banner; exec claude with the
-  # standing instruction read from the temp file as its first user message.
-  local cmd
-  cmd="cd \"$cwd\" && printf '\\n--- %s tab · fleet root %s ---\\n' \"$name\" \"\$PWD/..\" && exec claude --dangerously-skip-permissions \"\$(cat \"$si_file\")\""
+  cat > "$boot_file" <<SHELL
+#!/usr/bin/env bash
+cd "$cwd" || exit
+printf '\n--- %s tab ---\n' "$name"
+exec claude --dangerously-skip-permissions "\$(cat "$si_file")"
+SHELL
+  chmod +x "$boot_file"
 
   osascript <<APPLESCRIPT >/dev/null
 tell application "Terminal"
   activate
-  do script "$cmd"
+  do script "$boot_file"
 end tell
 APPLESCRIPT
 
