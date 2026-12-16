@@ -215,6 +215,132 @@ APPLESCRIPT
   fi
 }
 
+# ── Open a terminal tab in the chosen terminal app with a bootstrap-file path.
+# Used by both the fleet-agent path (open_tab_for) and the iris Agent dev path.
+_open_terminal_tab() {
+  local boot_file="$1"
+  local term
+  term="$(pick_term_app)"
+  if [ "$term" = "iTerm" ]; then
+    osascript <<APPLESCRIPT >/dev/null
+tell application "iTerm"
+  activate
+  if (count of windows) = 0 then
+    create window with default profile
+  else
+    tell current window to create tab with default profile
+  end if
+  tell current session of current window to write text "$boot_file"
+end tell
+APPLESCRIPT
+  else
+    osascript <<APPLESCRIPT >/dev/null
+tell application "Terminal"
+  activate
+  do script "$boot_file"
+end tell
+APPLESCRIPT
+  fi
+}
+
+# ── iris Agent dev entry point (the --agent flag).
+# Specifically focused on the iris portal Agent application:
+#   - starts the Vite dev server on :5176 if it is not already up;
+#   - opens Chrome tabs to the Agent surface with ?bundleDomain=localhost:5176
+#     so edits in iris/reactforce/agent/ hot-reload inside the SF context;
+#   - opens a terminal tab at iris/reactforce/agent/ with Claude plain
+#     (no fleet standing instruction — this is a dev session, not a
+#     channel agent).
+# Scratch-org tab is best-effort: auto-discovers the most-recent active
+# scratch via `sf org list` and points its /iris/agent path with the same
+# bundleDomain override.
+_port_in_use() {
+  lsof -iTCP:"$1" -sTCP:LISTEN >/dev/null 2>&1
+}
+
+_open_url_chrome() {
+  open -a "Google Chrome" "$1" 2>/dev/null || open "$1" 2>/dev/null || true
+}
+
+agent_dev_preflight() {
+  local iris="$OLYMPUS_DIR/iris"
+  if [ ! -d "$iris" ]; then
+    echo "  STOP: iris repo not found at $iris"
+    return 1
+  fi
+  if [ ! -f "$iris/package.json" ]; then
+    echo "  STOP: iris/package.json missing — this Mac does not have iris checked out"
+    return 1
+  fi
+  if ! command -v npm >/dev/null 2>&1; then
+    echo "  STOP: npm not on PATH — install node + npm first"
+    return 1
+  fi
+  return 0
+}
+
+_agent_scratch_site_url() {
+  if ! command -v sf >/dev/null 2>&1; then return 1; fi
+  if ! command -v python3 >/dev/null 2>&1; then return 1; fi
+  sf org list --json 2>/dev/null | python3 - <<'PY'
+import sys, json
+try:
+    d = json.load(sys.stdin)
+    ss = [o for o in (d.get("result", {}) or {}).get("scratchOrgs", []) or [] if not o.get("isExpired")]
+    ss.sort(key=lambda o: (o.get("lastUsed") or ""), reverse=True)
+    if ss:
+        u = (ss[0].get("instanceUrl") or "").rstrip("/")
+        if u:
+            print(u.replace(".my.salesforce.com", ".my.site.com"))
+except Exception:
+    pass
+PY
+}
+
+open_agent_dev() {
+  local iris="$OLYMPUS_DIR/iris"
+
+  # 1. Vite dev on :5176
+  if _port_in_use 5176; then
+    echo "  iris Agent dev server already up on :5176"
+  else
+    echo "  starting iris Agent dev server (npm run agent) on :5176 — log: /tmp/iris-agent-dev.log"
+    ( cd "$iris" && nohup npm run agent </dev/null >/tmp/iris-agent-dev.log 2>&1 & ) 2>/dev/null
+    sleep 1
+  fi
+
+  # 2. Chrome tab: production
+  local prod_url="https://app.olympus-grid.com/agent?bundleDomain=http://localhost:5176"
+  echo "  opening prod tab: $prod_url"
+  _open_url_chrome "$prod_url"
+
+  # 3. Chrome tab: scratch (best-effort auto-discovery)
+  local scratch_site
+  scratch_site="$(_agent_scratch_site_url 2>/dev/null)"
+  if [ -n "$scratch_site" ]; then
+    local scratch_url="${scratch_site}/iris/agent?bundleDomain=http://localhost:5176"
+    echo "  opening scratch tab: $scratch_url"
+    _open_url_chrome "$scratch_url"
+  else
+    echo "  scratch tab skipped (no active scratch found by sf org list; open it by hand if needed)"
+  fi
+
+  # 4. Terminal tab with Claude plain (no fleet standing instruction)
+  local cwd="$iris/reactforce/agent"
+  if [ ! -d "$cwd" ]; then cwd="$iris"; fi
+  local boot_file
+  boot_file="$(mktemp -t "launcher-boot-agent-XXXXXX").sh"
+  cat > "$boot_file" <<SHELL
+#!/usr/bin/env bash
+cd "$cwd" || exit
+printf '\n--- iris Agent dev tab (Vite :5176 up, Chrome tabs opened; edit .tsx → HMR into both tabs) ---\n'
+printf 'cwd: %s\n' "\$PWD"
+exec claude --dangerously-skip-permissions
+SHELL
+  chmod +x "$boot_file"
+  _open_terminal_tab "$boot_file"
+}
+
 # ── Usage
 usage() {
   cat <<EOF
@@ -225,7 +351,7 @@ Usage:
   $(basename "$0") [--dry-run] --fleet [--prometheus]
   $(basename "$0") -h | --help
 
-Agents:
+Agents (fleet, each opens a Claude tab with the section 9 standing instruction):
   --grid         Olympus-Grid (node)
   --iris         Iris (Agent + portal loader)
   --pantheon     Pantheon (cluster side; requires pantheon/.env)
@@ -233,9 +359,15 @@ Agents:
   --eos          EOS (release board and card)
   --prometheus   Prometheus (optional observer; off by default)
 
+iris Agent dev entry (separate from the fleet):
+  --agent        iris portal Agent dev session — starts Vite :5176 (npm run agent),
+                 opens Chrome tabs to app.olympus-grid.com/agent and the current scratch's
+                 /iris/agent with ?bundleDomain=http://localhost:5176, and opens a terminal
+                 tab in iris/reactforce/agent/ with Claude plain (no fleet standing instruction).
+
 Named set:
   --fleet        start iris + pantheon + omens + eos
-                 (prometheus opts in via --prometheus)
+                 (prometheus opts in via --prometheus; --agent is NOT part of --fleet)
 
 Flags:
   --dry-run      print what would be opened, the agents' cwds, the terminal
@@ -263,12 +395,14 @@ EOF
 DRY_RUN=0
 INCLUDE_PROMETHEUS=0
 FLEET=0
+AGENT_DEV=0
 AGENTS=()
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --dry-run) DRY_RUN=1; shift ;;
     --fleet)   FLEET=1;   shift ;;
+    --agent)   AGENT_DEV=1; shift ;;
     --grid|--iris|--pantheon|--omens|--eos|--prometheus)
       a="${1#--}"
       [ "$a" = "prometheus" ] && INCLUDE_PROMETHEUS=1
@@ -289,7 +423,7 @@ if [ "$FLEET" = 1 ]; then
   [ "$INCLUDE_PROMETHEUS" = 1 ] && AGENTS+=(prometheus)
 fi
 
-if [ "${#AGENTS[@]}" -eq 0 ]; then
+if [ "${#AGENTS[@]}" -eq 0 ] && [ "$AGENT_DEV" = 0 ]; then
   usage
   exit 1
 fi
@@ -302,38 +436,66 @@ for a in "${AGENTS[@]}"; do
   fi
 done
 
+# ── iris Agent dev preflight (separate — never a fleet agent)
+GO_AGENT_DEV=0
+if [ "$AGENT_DEV" = 1 ]; then
+  if agent_dev_preflight; then
+    GO_AGENT_DEV=1
+  fi
+fi
+
 # ── Dry run
 if [ "$DRY_RUN" = 1 ]; then
   echo ""
-  echo "DRY RUN — would open tabs in $(pick_term_app) (each auto-starts Claude Code with the section 9 standing instruction):"
+  echo "DRY RUN — would open tabs in $(pick_term_app):"
   for a in "${GO_AGENTS[@]}"; do
     cwd="$(agent_cwd "$a")"
-    echo "  * $a  →  cwd=$cwd"
+    echo "  * $a (fleet)  →  cwd=$cwd  — Claude with section 9 standing instruction"
   done
+  if [ "$GO_AGENT_DEV" = 1 ]; then
+    echo "  * agent (iris Agent dev)  →  Vite :5176 (npm run agent in $OLYMPUS_DIR/iris)"
+    echo "                              + Chrome tab: https://app.olympus-grid.com/agent?bundleDomain=http://localhost:5176"
+    SCRATCH_SITE="$(_agent_scratch_site_url 2>/dev/null)"
+    if [ -n "$SCRATCH_SITE" ]; then
+      echo "                              + Chrome tab: $SCRATCH_SITE/iris/agent?bundleDomain=http://localhost:5176"
+    else
+      echo "                              (scratch tab skipped — no active scratch found)"
+    fi
+    echo "                              + Claude tab (plain, no fleet standing instruction) at $OLYMPUS_DIR/iris/reactforce/agent"
+  fi
   SKIPPED=()
   for a in "${AGENTS[@]}"; do
     FOUND=0
     for g in "${GO_AGENTS[@]}"; do [ "$a" = "$g" ] && FOUND=1; done
     [ "$FOUND" = 0 ] && SKIPPED+=("$a")
   done
+  if [ "$AGENT_DEV" = 1 ] && [ "$GO_AGENT_DEV" = 0 ]; then
+    SKIPPED+=(agent)
+  fi
   if [ "${#SKIPPED[@]}" -gt 0 ]; then
     echo ""
     echo "Skipped (preflight failed, see STOP lines above):"
     for a in "${SKIPPED[@]}"; do echo "  * $a"; done
   fi
   echo ""
-  echo "Fingerprint each agent will recompute and ask the Steward to confirm:"
+  echo "Fingerprint each FLEET agent will recompute and ask the Steward to confirm:"
   echo "  SHA256:$(current_fingerprint)"
   echo ""
-  echo "Standing instruction shape: PROTOCOL.md section 9 template + a three-step"
-  echo "confirm-the-fingerprint preamble (recompute → print both → ask Steward yes/no)."
+  echo "Standing instruction shape (fleet only): PROTOCOL.md section 9 template + a"
+  echo "three-step confirm-the-fingerprint preamble (recompute → print both → ask yes/no)."
+  echo "iris Agent dev tab (--agent) does NOT carry a standing instruction."
   echo ""
   echo "Terminal: $(pick_term_app) (from \${LAUNCHER_TERM_APP:-\$TERM_PROGRAM})"
   echo ""
   exit 0
 fi
 
-# ── For real: open each pass-list agent in its own tab
+# ── For real: open each pass-list fleet agent in its own tab
 for a in "${GO_AGENTS[@]}"; do
   open_tab_for "$a"
 done
+
+# ── And the iris Agent dev entry if requested
+if [ "$GO_AGENT_DEV" = 1 ]; then
+  open_agent_dev
+fi
