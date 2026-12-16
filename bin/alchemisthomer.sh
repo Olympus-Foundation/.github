@@ -297,8 +297,56 @@ except Exception:
 PY
 }
 
+# ── Boot prompt for the iris Agent dev tab.
+# Not a fleet standing instruction — no fingerprint confirm, no /loop. A
+# dev-engineer brief: the launcher has set up the workbench; the agent
+# surveys state (Vite, git, bundleId) and asks what to work on.
+iris_agent_boot_prompt() {
+  cat <<SI
+You are the iris Agent dev engineer for this session.
+
+Repo: ~/dev/repos/olympus-foundation/iris
+Edit scope: iris/reactforce/agent/**
+(iris/core/ changes ripple across every reactforce workspace — escalate to the Steward.)
+
+The Steward's launcher has set the workbench:
+- Started Vite dev on :5176 (npm run agent in iris/), log at /tmp/iris-agent-dev.log
+- Opened Chrome tabs:
+    production: https://app.olympus-grid.com/agent?bundleDomain=http://localhost:5176
+    scratch:    <scratch>/iris/agent?bundleDomain=http://localhost:5176  (when an active scratch was found)
+- Opened this terminal tab at iris/reactforce/agent/.
+
+In your first turn, in this order:
+1. Confirm Vite is up on :5176 (\`lsof -iTCP:5176 -sTCP:LISTEN\`) and tail /tmp/iris-agent-dev.log
+   for \`VITE v… ready in …\`.
+2. Report \`git -C ~/dev/repos/olympus-foundation/iris status\` and \`git log --oneline -5\`.
+3. Verify the 4-way bundleId consistency per iris/CLAUDE.md § "The 4-WAY BUNDLE ID CONSISTENCY"
+   and name any drift. (If iris/CLAUDE.md names 4 refs, grep each; report which match and which drift.)
+4. Ask the Steward: "What iris Agent work today?"
+
+Disciplines:
+- Edit iris/reactforce/agent/** freely for HMR dev; saves hot-reload into both Chrome tabs.
+- Deploy to alpha-org: \`cd ~/dev/repos/olympus-foundation/iris && npm run deployAlphaAgent\`
+  (publishAgent + sf project deploy, ~40s).
+- Git aliases on iris: \`git mainbrain && git pull\`, \`git newthought <slug>\`, \`git add <specific files>\`,
+  \`git savethought "<label>"\`. Forge-only on all GitHub writes (I-0265 binds every agent on this Mac).
+- Pantheon and grid code: read for context, escalate code changes to their agents.
+- Static resource writes go through \`npm run publishAgent\` — do not hand-edit staticresources.
+
+Authority: Steward > everything.
+SI
+}
+
 open_agent_dev() {
   local iris="$OLYMPUS_DIR/iris"
+
+  # 0. First-run deps: if iris/node_modules is missing, npm install (blocking).
+  #    Without this, \`npm run agent\` dies at step 1 with \`concurrently: command not found\`.
+  if [ ! -d "$iris/node_modules" ]; then
+    echo "  iris/node_modules missing — running npm install (one-time; a couple of minutes)..."
+    ( cd "$iris" && npm install ) || { echo "  STOP: npm install failed"; return 1; }
+    echo "  npm install done."
+  fi
 
   # 1. Vite dev on :5176
   if _port_in_use 5176; then
@@ -306,7 +354,17 @@ open_agent_dev() {
   else
     echo "  starting iris Agent dev server (npm run agent) on :5176 — log: /tmp/iris-agent-dev.log"
     ( cd "$iris" && nohup npm run agent </dev/null >/tmp/iris-agent-dev.log 2>&1 & ) 2>/dev/null
-    sleep 1
+    # Poll for readiness (up to ~15s) so we only hand the tab to Claude after Vite is actually listening.
+    local tries=0
+    while [ $tries -lt 15 ] && ! _port_in_use 5176; do
+      sleep 1
+      tries=$((tries+1))
+    done
+    if _port_in_use 5176; then
+      echo "  Vite is up (${tries}s)"
+    else
+      echo "  Vite did not come up within 15s — check /tmp/iris-agent-dev.log"
+    fi
   fi
 
   # 2. Chrome tab: production
@@ -325,17 +383,19 @@ open_agent_dev() {
     echo "  scratch tab skipped (no active scratch found by sf org list; open it by hand if needed)"
   fi
 
-  # 4. Terminal tab with Claude plain (no fleet standing instruction)
+  # 4. Terminal tab with Claude + iris Agent dev boot prompt
   local cwd="$iris/reactforce/agent"
   if [ ! -d "$cwd" ]; then cwd="$iris"; fi
-  local boot_file
+  local boot_prompt_file boot_file
+  boot_prompt_file="$(mktemp -t "launcher-iris-agent-prompt-XXXXXX")"
+  iris_agent_boot_prompt > "$boot_prompt_file"
   boot_file="$(mktemp -t "launcher-boot-agent-XXXXXX").sh"
   cat > "$boot_file" <<SHELL
 #!/usr/bin/env bash
 cd "$cwd" || exit
 printf '\n--- iris Agent dev tab (Vite :5176 up, Chrome tabs opened; edit .tsx → HMR into both tabs) ---\n'
 printf 'cwd: %s\n' "\$PWD"
-exec claude --dangerously-skip-permissions
+exec claude --dangerously-skip-permissions "\$(cat "$boot_prompt_file")"
 SHELL
   chmod +x "$boot_file"
   _open_terminal_tab "$boot_file"
