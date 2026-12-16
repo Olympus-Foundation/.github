@@ -320,9 +320,7 @@ In your first turn, in this order:
 1. Confirm Vite is up on :5176 (\`lsof -iTCP:5176 -sTCP:LISTEN\`) and tail /tmp/iris-agent-dev.log
    for \`VITE v… ready in …\`.
 2. Report \`git -C ~/dev/repos/olympus-foundation/iris status\` and \`git log --oneline -5\`.
-3. Verify the 4-way bundleId consistency per iris/CLAUDE.md § "The 4-WAY BUNDLE ID CONSISTENCY"
-   and name any drift. (If iris/CLAUDE.md names 4 refs, grep each; report which match and which drift.)
-4. Ask the Steward: "What iris Agent work today?"
+3. Ask the Steward: "What iris Agent work today?"
 
 Disciplines:
 - Edit iris/reactforce/agent/** freely for HMR dev; saves hot-reload into both Chrome tabs.
