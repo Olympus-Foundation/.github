@@ -353,7 +353,14 @@ open_agent_dev() {
     echo "  iris Agent dev server already up on :5176"
   else
     echo "  starting iris Agent dev server (npm run agent) on :5176 — log: /tmp/iris-agent-dev.log"
-    ( cd "$iris" && nohup npm run agent </dev/null >/tmp/iris-agent-dev.log 2>&1 & ) 2>/dev/null
+    # REACT_APP_DATA_PROVIDER=apexadapter is required for the Agent to pick
+    # the apex-adapter DataProvider branch (which auto-wraps the scratch's
+    # single-object response as `[result]`, the shape AuthProvider.loadData
+    # expects). olympus-foundation/iris ships its .env.development with the
+    # value empty; without it the Agent shows "node refused the configuration
+    # read" even though /v1/portal/config returns 200. Set it in the spawn
+    # env so a fresh --agent works without a hand-set shell variable.
+    ( cd "$iris" && REACT_APP_DATA_PROVIDER=apexadapter nohup npm run agent </dev/null >/tmp/iris-agent-dev.log 2>&1 & ) 2>/dev/null
     # Poll for readiness (up to ~15s) so we only hand the tab to Claude after Vite is actually listening.
     local tries=0
     while [ $tries -lt 15 ] && ! _port_in_use 5176; do
