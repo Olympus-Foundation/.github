@@ -87,9 +87,15 @@ core_cwd() {
   esac
 }
 
-# ── iris apps: one agent per reactforce app, named after its folder (ROSTER.md v3).
-#   name | other flags | Vite port (its vite.config's strictPort) | route on
-#   $PORTAL_HOST (grid's Plugin.iris_deployment_path_* record) | extra Vite env
+# ── iris apps: one agent per reactforce app, named after its folder (ROSTER.md v3)
+# or as ROSTER.md names it.
+#   name (the agent's fleet name; its heartbeat is heartbeat/<name>.txt) |
+#   other flags, comma-separated (also folder names the app had before) |
+#   Vite port (its vite.config's strictPort) | route on $PORTAL_HOST (grid's
+#   Plugin.iris_deployment_path_* record) | extra Vite env
+# gpt: ROSTER.md v4 named it `gpt` (I-0281) and iris #6 moved it from
+# reactforce/olympus-grid-ai to reactforce/gpt; app_dir finds whichever folder
+# this checkout has.
 # agent: REACT_APP_DATA_PROVIDER=apexadapter is required for the Agent to pick
 # the apex-adapter DataProvider branch (which wraps the scratch's single-object
 # response as `[result]`, the shape AuthProvider.loadData expects).
@@ -98,7 +104,7 @@ core_cwd() {
 # /v1/portal/config returns 200 (I-0275 §1).
 APPS='
 agent||5176|/agent|REACT_APP_DATA_PROVIDER=apexadapter
-olympus-grid-ai|gpt|5178|/gpt|
+gpt|olympus-grid-ai|5178|/gpt|
 templeathena||5183|/templeathena|
 guardians-of-olympus-ai|guardians|5188|/guardians|
 kronos||5184|/kronos|
@@ -110,6 +116,15 @@ app_resolve() {   # a flag name → its app's name, or nothing
   printf '%s\n' "$APPS" | awk -F'|' -v a="$1" '
     NF>1 { if ($1==a) {print $1; exit}
            k=split($2, x, ","); for (j=1; j<=k; j++) if (x[j]==a) {print $1; exit} }'
+}
+app_dir() {   # an app's folder under iris/reactforce: its name, else the first alias this checkout has
+  local d aliases
+  [ -d "$IRIS_DIR/reactforce/$1" ] && { echo "$1"; return; }
+  aliases="$(app_field "$1" 2)"
+  for d in ${aliases//,/ }; do
+    [ -d "$IRIS_DIR/reactforce/$d" ] && { echo "$d"; return; }
+  done
+  echo "$1"
 }
 
 # ── Pantheon: one agent per repo in pantheon/.gitmodules, unless the name is
@@ -154,7 +169,7 @@ cwd_of() {
   case "$(kind_of "$1")" in
     admin) echo "$OLYMPUS_DIR" ;;
     core) core_cwd "$1" ;;
-    app)  echo "$IRIS_DIR/reactforce/$1" ;;
+    app)  echo "$IRIS_DIR/reactforce/$(app_dir "$1")" ;;
     god)  echo "$PANTHEON_DIR/$1" ;;
   esac
 }
@@ -171,7 +186,7 @@ remit_of() {
   if [ -n "$r" ]; then echo "$r (ROSTER.md)"; return; fi
   case "$(kind_of "$1")" in
     admin) echo "the whole of \`olympus-foundation\` and the Olympus-Grid environment, for the Steward. Not on ROSTER.md yet." ;;
-    app) echo "\`iris/reactforce/$1\`: the $1 app (one agent per reactforce app, named after its folder). Not on ROSTER.md yet." ;;
+    app) echo "\`iris/reactforce/$(app_dir "$1")\`: the $1 app (one agent per reactforce app, named after its folder). Not on ROSTER.md yet." ;;
     god) echo "\`pantheon/$1\`: the Olympus-Foundation/$1 repo. Not on ROSTER.md yet." ;;
     *)   echo "\`$(cwd_of "$1")\`. Not on ROSTER.md yet." ;;
   esac
@@ -410,13 +425,15 @@ BRIEF
 }
 
 iris_scripts_for() {   # iris npm scripts that run this app, and those that chain them
+  # $1: the app's folder; $2: its other names, comma-separated (a loader may keep an old one)
   command -v python3 >/dev/null 2>&1 || return 0
-  python3 -I - "$IRIS_DIR/package.json" "$1" 2>/dev/null <<'PY' || true
+  python3 -I - "$IRIS_DIR/package.json" "$1" "${2:-}" 2>/dev/null <<'PY' || true
 import json, re, sys
 scripts = json.load(open(sys.argv[1])).get("scripts", {})
-app = sys.argv[2]
-direct = [k for k, v in scripts.items()
-          if "reactforce/%s" % app in v or "obfuscate-loader.js %s" % app in v]
+names = [sys.argv[2]] + [a for a in sys.argv[3].split(",") if a]
+def runs(v):
+    return any(re.search(r"(reactforce/|obfuscate-loader\.js )%s(\s|$|&)" % re.escape(n), v) for n in names)
+direct = [k for k, v in scripts.items() if runs(v)]
 chained = [k for k, v in scripts.items() if k not in direct
            and any(re.search(r"npm run %s(\s|$|&)" % re.escape(d), v) for d in direct)]
 print(", ".join(direct + chained))
@@ -424,11 +441,12 @@ PY
 }
 
 app_brief() {
-  local name="$1" port route env scripts extra=""
+  local name="$1" dir port route env scripts extra=""
+  dir="$(app_dir "$name")"
   port="$(app_field "$name" 3)"
   route="$(app_field "$name" 4)"
   env="$(app_field "$name" 5)"
-  scripts="$(iris_scripts_for "$name")"
+  scripts="$(iris_scripts_for "$dir" "$(app_field "$name" 2)")"
   if [ "$name" = "agent" ]; then
     extra="- Agent: hot reload needs REACT_APP_DATA_PROVIDER=apexadapter when Vite starts
   (the launcher sets it). Deploy to alpha-org:
@@ -439,12 +457,12 @@ app_brief() {
   cat <<BRIEF
 
 Your workbench, which the launcher set up before handing you this:
-- Vite on :$port: \`npm run start -w reactforce/$name\` in iris/${env:+, with $env}, started
+- Vite on :$port: \`npm run start -w reactforce/$dir\` in iris/${env:+, with $env}, started
   by the launcher or found already up. Its log is /tmp/iris-$name-dev.log when the
   launcher started it. Check it with \`lsof -iTCP:$port -sTCP:LISTEN\`.
 - Chrome on $PORTAL_HOST$route?bundleDomain=http://localhost:$port
   and on the newest active scratch org's /iris$route with the same bundleDomain, when one exists.
-- Edits under iris/reactforce/$name/** hot-reload into those tabs. iris/core/ changes
+- Edits under iris/reactforce/$dir/** hot-reload into those tabs. iris/core/ changes
   reach every reactforce app: bring them to the Steward. Other repos: read for
   context and send changes to their agents.
 - iris scripts for this app: ${scripts:-none found in iris/package.json}.
@@ -546,7 +564,8 @@ load_scratch_site() {   # sf org list is slow: once per run
 }
 
 app_workbench() {
-  local name="$1" port route env log url tries=0
+  local name="$1" dir port route env log url tries=0
+  dir="$(app_dir "$name")"
   port="$(app_field "$name" 3)"
   route="$(app_field "$name" 4)"
   env="$(app_field "$name" 5)"
@@ -562,10 +581,10 @@ app_workbench() {
   if _port_in_use "$port"; then
     echo "  $name: dev server already up on :$port"
   else
-    echo "  $name: starting Vite (npm run start -w reactforce/$name) on :$port — log: $log"
+    echo "  $name: starting Vite (npm run start -w reactforce/$dir) on :$port — log: $log"
     # BROWSER=none: some apps' vite.config has open: true; the launcher opens the portal tabs itself.
     # shellcheck disable=SC2086  # $env is zero or more NAME=value words
-    ( cd "$IRIS_DIR" && env BROWSER=none $env nohup npm run start -w "reactforce/$name" </dev/null >"$log" 2>&1 & ) 2>/dev/null
+    ( cd "$IRIS_DIR" && env BROWSER=none $env nohup npm run start -w "reactforce/$dir" </dev/null >"$log" 2>&1 & ) 2>/dev/null
     # Hand the session over only once Vite is listening.
     while [ $tries -lt 20 ] && ! _port_in_use "$port"; do
       sleep 1
@@ -842,7 +861,7 @@ if [ "$DRY_RUN" = 1 ]; then
     if [ "$(kind_of "$n")" = app ]; then
       port="$(app_field "$n" 3)"
       route="$(app_field "$n" 4)"
-      echo "      + Vite :$port (npm run start -w reactforce/$n in $IRIS_DIR)$(_port_in_use "$port" && echo ' — already up')"
+      echo "      + Vite :$port (npm run start -w reactforce/$(app_dir "$n") in $IRIS_DIR)$(_port_in_use "$port" && echo ' — already up')"
       echo "      + Chrome: $PORTAL_HOST$route?bundleDomain=http://localhost:$port"
       load_scratch_site
       if [ -n "$SCRATCH_SITE" ]; then
