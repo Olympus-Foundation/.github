@@ -194,8 +194,13 @@ remit_of() {
 
 # ── A heartbeat written within twice its own interval means a session is
 # already running under that name. Prints when and how often.
+# every=0m is an agent on call with no loop (I-0401): it writes only when it
+# acts, so there is no interval to double. It counts as fresh for
+# LAUNCHER_ONCALL_HOURS (default 24) after its last write.
+ONCALL_HOURS="${LAUNCHER_ONCALL_HOURS:-24}"
+case "$ONCALL_HOURS" in ''|*[!0-9]*) ONCALL_HOURS=24 ;; esac
 heartbeat_fresh() {
-  local f="$REPORTS/heartbeat/$1.txt" line ts every t0 now age
+  local f="$REPORTS/heartbeat/$1.txt" line ts every t0 now age window how
   [ -f "$f" ] || return 1
   line="$(head -1 "$f")"
   ts="$(printf '%s\n' "$line" | awk '{print $1" "$2}')"
@@ -204,9 +209,16 @@ heartbeat_fresh() {
   t0="$(date -j -f '%Y-%m-%d %H:%M:%S' "$ts" +%s 2>/dev/null)" || return 1
   now="$(date +%s)"
   age=$(( (now - t0) / 60 ))
-  [ "$age" -le $(( every * 2 + 1 )) ] || return 1
-  printf '%s, every=%sm, %s min ago; it counts as fresh for %s min more' \
-    "$ts" "$every" "$age" $(( every * 2 + 1 - age ))
+  if [ "$every" -eq 0 ]; then
+    window=$(( ONCALL_HOURS * 60 ))
+    how="every=0m: on call, no loop"
+  else
+    window=$(( every * 2 + 1 ))
+    how="every=${every}m"
+  fi
+  [ "$age" -le "$window" ] || return 1
+  printf '%s, %s, %s min ago; it counts as fresh for %s min more' \
+    "$ts" "$how" "$age" $(( window - age ))
 }
 
 # ── A note the agent's predecessor left for a new session under the same name
@@ -774,7 +786,9 @@ Flags:
   --dry-run      print what would open, the cwds, the roster status, and the
                  fingerprint the agents will be told to confirm; open nothing.
   --force        launch even when the agent's heartbeat is fresh (a session
-                 is likely running under that name already).
+                 is likely running under that name already). Fresh: written
+                 within twice its every=Nm; for every=0m (on call, no loop),
+                 within LAUNCHER_ONCALL_HOURS (default 24).
 
 Fingerprint discipline:
   The launcher computes the current orchestrator-key fingerprint from
